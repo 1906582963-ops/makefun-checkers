@@ -5,7 +5,7 @@ STEP={}
 JUMP={}
 VALUE={}
 SQUARE={}
-BUDGET=20000
+BUDGET=36000
 for i in range(32):
  y=i//4
  x=2*(i%4)+y%2
@@ -13,7 +13,7 @@ for i in range(32):
  for p in (1,2,-1,-2):
   rank=y if p>0 else 7-y
   center=min(x,7-x)+min(y,7-y)
-  VALUE[p,i]=130+3*center if abs(p)==2 else 100+3*rank+2*center+5*(rank==0)
+  VALUE[p,i]=170+3*center if abs(p)==2 else 100+3*rank+2*center+5*(rank==0)
   steps=[]
   jumps=[]
   for dy in (1,-1):
@@ -83,12 +83,11 @@ def search(b,us,opp,value,quiet,left,depth,a,z):
  if not left:
   return 0
  if not depth and not moves[0][3]:
-  return value*(70-quiet)//70
+  return value*min(40-quiet,left)//40
  best=-9999
  moves.sort(reverse=True)
  for move in moves:
-  score=child(b,us,opp,value,quiet,left,depth,a,z,move)
-  best=max(best,score)
+  best=max(best,child(b,us,opp,value,quiet,left,depth,a,z,move))
   if best>=z:
    return best
   a=max(a,best)
