@@ -1,178 +1,2 @@
-from http.client import HTTPConnection
-import json,os,sys
-
-STEP={}
-JUMP={}
-VALUE={}
-SQUARE={}
-BUDGET=36000
-for i in range(32):
- y=i//4
- x=2*(i%4)+y%2
- SQUARE[chr(97+x)+str(y+1)]=i
- for p in (1,2,-1,-2):
-  rank=y if p>0 else 7-y
-  center=min(x,7-x)+min(y,7-y)
-  VALUE[p,i]=170+3*center if abs(p)==2 else 100+3*rank+2*center+5*(rank==0)
-  steps=[]
-  jumps=[]
-  for dy in (1,-1):
-   if abs(p)==1 and dy*p<0:
-    continue
-   for dx in (1,-1):
-    if 0<=x+dx<8 and 0<=y+dy<8:
-     j=(y+dy)*4+(x+dx)//2
-     steps.append((j,1<<j))
-     if 0<=x+2*dx<8 and 0<=y+2*dy<8:
-      k=(y+2*dy)*4+(x+2*dx)//2
-      jumps.append((j,1<<j,k,1<<k))
-  STEP[p,i]=steps
-  JUMP[p,i]=jumps
-
-def crown(p,j):
- return 2 if p==1 and j>=28 else -2 if p==-1 and j<4 else p
-
-def jump(b,p,i,j,us,opp,cap,gain,moves):
- q=crown(p,j)
- if q==p:
-  occ=us|opp
-  more=False
-  for m,hit,k,land in JUMP[p,j]:
-   if opp&hit and not occ&land:
-    jump(b,p,i,k,us,opp^hit,cap|hit,gain+VALUE[b[m],m],moves)
-    more=True
-  if more:
-   return
- moves.append((gain+VALUE[q,j]-VALUE[p,i],i,j,cap,q))
-
-def generate(b,us,opp,depth):
- occ=us|opp
- bits=us
- takes=[]
- steps=[]
- while bits:
-  bit=bits&-bits
-  bits^=bit
-  i=bit.bit_length()-1
-  p=b[i]
-  for m,hit,j,land in JUMP[p,i]:
-   if opp&hit and not occ&land:
-    jump(b,p,i,j,us^bit,opp^hit,hit,VALUE[b[m],m],takes)
-  if not takes and (depth or not steps):
-   for j,land in STEP[p,i]:
-    if not occ&land:
-     q=crown(p,j)
-     steps.append((VALUE[q,j]-VALUE[p,i],i,j,0,q))
-     if not depth:
-      break
- return takes or steps
-
-class Limit(Exception):
- pass
-
-def search(b,us,opp,value,quiet,left,depth,a,z):
- global nodes
- nodes-=1
- if nodes<0:
-  raise Limit
- if quiet>=40:
-  return 0
- moves=generate(b,us,opp,depth and left)
- if not moves:
-  return -9000-left
- if not left:
-  return 0
- if not depth and not moves[0][3]:
-  return value*min(40-quiet,left)//40
- best=-9999
- moves.sort(reverse=True)
- for move in moves:
-  best=max(best,child(b,us,opp,value,quiet,left,depth,a,z,move))
-  if best>=z:
-   return best
-  a=max(a,best)
- return best
-
-def child(b,us,opp,value,quiet,left,depth,a,z,move):
- gain,i,j,cap,p=move
- b=b.copy()
- b[i]=0
- b[j]=p
- bits=cap
- while bits:
-  bit=bits&-bits
-  bits^=bit
-  b[bit.bit_length()-1]=0
- return -search(b,opp^cap,us^(1<<i)^(1<<j),-value-gain,
-  0 if cap else quiet+1,left-1,max(0,depth-1),-z,-a)
-
-def choose(state):
- global nodes
- legal=state["legal_moves"]
- if len(legal)==1:
-  return legal[0]
- pieces,side,quiet=state["position"].split()
- sign=1 if side=="b" else -1
- b=["Ww.bB".index(p)-2 for p in pieces]
- quiet=int(quiet)
- us=opp=value=0
- for i,p in enumerate(b):
-  if p*sign>0:
-   us|=1<<i
-   value+=VALUE[p,i]
-  elif p:
-   opp|=1<<i
-   value-=VALUE[p,i]
- roots=[]
- for move in legal:
-  path=[SQUARE[move[k:k+2]] for k in range(0,len(move),2)]
-  i,j=path[0],path[-1]
-  q=crown(b[i],j)
-  gain=VALUE[q,j]-VALUE[b[i],i]
-  cap=0
-  for x,y in zip(path,path[1:]):
-   if abs(x-y)>5:
-    m=(x+y)//2+x//4%2
-    gain+=VALUE[b[m],m]
-    cap|=1<<m
-  roots.append(((gain,i,j,cap,q),move))
- roots.sort(reverse=True)
- nodes=BUDGET
- left=state["max_plies"]-state["plies"]
- try:
-  for depth in range(1,left+1):
-   score=-9999
-   for k,(move,_) in enumerate(roots):
-    s=child(b,us,opp,value,quiet,left,depth,score,9999,move)
-    if s>score:
-     score,index=s,k
-   roots.insert(0,roots.pop(index))
-   if abs(score)>=9000:
-    break
- except Limit:
-  pass
- return roots[0][1]
-
-def post(c,path,data,retry=False):
- c.request("POST",path,json.dumps(data),{"Content-Type":"application/json"})
- with c.getresponse() as r:
-  raw=r.read()
-  if r.status==200:
-   return json.loads(raw)
-  print(raw.decode(),file=sys.stderr,end="")
-  if r.status!=400 or not retry:
-   raise SystemExit(r.status)
-
-def main():
- c=HTTPConnection(os.environ["MAKEFUN_ENV_URL"].split("/")[2])
- while (g:=post(c,"/game",{}))["status"]!="done":
-  while g["status"]=="your_move":
-   data={"game":g["game"],"move":choose(g)}
-   first=g["legal_moves"][0]
-   g=post(c,"/move",data,True)
-   if g is None:
-    data["move"]=first
-    g=post(c,"/move",data)
-
-if __name__=="__main__":
- main()
+#coding:l1
+import lzma;exec(lzma.decompress('\x000\0\0Ş+\0\0\0\0\0\0\x003oyÒš+ĞM\\aøÔZ—™ÅQbŠŠÀMğñÓf‡‡ÍÑå¡¾.Š¤r¨`†ícé\\›E†M`Çz×›ô›Ç†ÚÈùµs-XAÇkå\\šX"WK>\r›¹ÙÁè\n/Œr_kİ=:’\0]KB#%Hq¤æ"7{³iBâ±Îhº‚~ç\'ÄN_<{dúÄôSu;ŸÏ\r9¿?Âêb\\ÙÆï²ß™Ÿ\\}Äğ.ß<ÊeWøĞ ½ròşÂnm({Æ\\§¥ü¥qR¸™ÅÙKhî‡±ì±¯ çOâKíÚ”ØN,X†LDB³w€\rgüòPÅ™‰8âÚ¥?@+ŒpÅ>nq¥Ëáîˆ«Cş·8†ä¸:$\0~f1_Eş’¨¹Ãiğuå7‹/“™¶şM‰¸…×°´ƒåš²U,uIn®ŠK(ö½OÉ××˜5éß;JòA;\n{©ÊïÅ„ÜÛIÀìxo¬¨¨Ú©%Ì#ißÙ<ï~«ÿâ_ú¿]Ñv™XŸÓxmW×bëpu¹3)v2ÈE¦ö„ƒOæ¢¼i“Æ®cŸ“N.Çqª¬Ç­6”E:ö‡’™>DÉÖn—¸ëõèÿÛV#qòöâI5ÏÙ©™¢•"{ä´hŸÁªmkT9Õ˜€üiÿ4©¬\ràıÃñÛ°ØkÒ„ïDEÙ@§øú×+¾§´8~)0 nĞ‚Í!jUªm;ï70G3 ÷½Aô÷tbdvrçõĞTÙ ±(J¼å+7ŸzD„\rrÿOÒ ¾-czTùX¹A.û,*í	O á<,öşN‰³Åë‰ñaøGó5-éXQ\0	¾T5eL¸\0™ÑìNqÁ§_Ç6øO ÔjAWæ³&§\\ı7±’-ä\\ºÊ\nÏbİ¹,xG}~¬o7®W_eì—ÂÇ”yCS:T‰kW`ê##ê»2vS@Gšv-‰»]È"J‹CÒ|lÏÔ¿œ3‰Zò5³/ïj‘ô˜†âİ\\Ã>1N)!äHBl˜%;gcçå¨H¾‘°;vêF¶ÎfeŞ³¡oPxîìˆ™(»ŞÄ•º^]Ì¦¿,‡<ğ‡´½\\@í³ÀÔÒÙ¦\'<\rz°8uõˆ ÄsØPT_G3rfòm>°gÄ-lû4¡¥c«Uí#Ó3*%­‹ $«_òÓVMÓi5«¿g `ã8º¹P%9¹oSåoMâªŒÕ4l®-6TÃ¸ÏfŒÒqÑç!¼z	)µ˜—pÓÔ—¦|óôÕ»8•à¡±^¾ÏVŠøÔ+á‡O>•6ìãvÛ}ër>_³¬İ€	•-¢Ø7Lô½0”@û³›°ìDa¤úÂv7ÔgÊ:MJÄÉ¿\0î,[À@DÖƒ§£Í\r¹“mÕ:§B¥[H«ëÀòl>l\'OÔÏ”¦³»ÀÎE)ÂdÃ fB6\0‘7g:ĞfªY·ñÃ8®5±ÁØ¬ùÓüw9N-]àì’„WŞ¦(g§ÇiE³GN/õ$6dMò6`ØÔEÅóøí­\r±pJvkœ—Óú¢,lé Rÿş;ŸPe*ıÉñ{ëR `sËB¬Z{°±—(aŞ Y‹õÄ=SUCŒP˜†åöğÆÀõ7Û8õuî³íÁ€Ü8õH?ÖBÇ‘-=wóK/jşk¡\'i0œßì¦ö\'5’<x&¦˜—7§¿ÖGƒdeÈãk5¦¨h‹­wøßhï·¿Ÿ¤\\¿2Ö{Š^@†ÃúxÆ2½°b,\nqÊç¥u¯{#2ûpxŠªúíÛä5.Ïé½¿¢â$šò0aíÒîê¸®ä‚óã£E^ø>fXrjéy»èÈÕ£¥«Œig¤¾J6CµÏ«¹ëà&É$*İ\'aäÛ¶Q’”ø\0âi×Ş5ûôqïK^|CJósVÊŸrRÛ	î~Ù€ğ1\nÁNNÍ‡kƒ¼š:¯”³\0b+IÔZŠ3·ñ]t`¨À»(µÅyüÑ²¿×ºo¶.k2½y™UÏùEª±ïÏ†ŒdXc¶â»„©Ù	ôì%íZ[m‡èw™XÂå°VBÖŒà¹qi:•%_û¿DÃ¤ñ˜EvÒîdŸ¤ß\rKe¡Ûá2Õù.4ÎDï„2¡K­W`“Xx×—x¨Ü¯(êi¥%q(Ã°ö†QÈB\0Ôşï·ì¤tÄ½Cß¹^GÓ8ËÍëª\'øöÇİ×4«åx\'å%°–µSË~IMÏ©Ô‚3?\nbœƒ\rÜ!´‰†ÆÆ~®0ØşŠy¡f°—?\0sT¦ï3d]S”¯,+=d³elŞğ,u\\1G0Õ©nMûáAc´~®ŞğÙÇ¢FŠå™µ#.±\\şoÜØD‡¾Kh»-Q­ò±¤ëGDS&I©FšNı/v¿-ØZ+–kñé‘ ›‚”ëÏ†Á†ölŞ#[ç¼ñî›q÷íØŸ½œkâ[­£Cü¦öCˆ4°Dìå^‚‹S„6œ(!î{)LÎm}@.vd3–¨¶Ò°+§õÚ•Ìşe¤m‘f"WUkIÑ÷ª–z¥kT˜à7cÂ6—¹ aHa®®æ„c¶ÔCÅ‘Ù=•^ŞÆŞüÁ\0e\rCKÒ!Ëp0 û?¬Å´-Î.N††k€Î?éåR2íŞ©óP„bù˜Ê,\rÕoqÚjxããŸâ7~ãWÒQœ6íCi™"6|‘Û}¤š2#‘ÃÀö96A¡ò(>,c8ÜŸ ››ôÀ¶ğ+çI)4˜½§T˜ïúlÖWÛDp³£Ÿàÿ”8å\0îªµş¬xIåÿòÈeeK§?½dÏ	ã{DÃSƒObËÿPYæ¡ÊË ÿ°!×+áW+Øò¡¨G¡\rR	Ù=zºb+“¦£Õ:í$! v˜´¯_bøff4¸i;m†äïm\'h*½5n\r±Tàó°$8÷,6A:‹ğS¥éèƒD‘(>Îü4±b±lŠº¥27F»ßG{uÅñpOµBUŞ™o·C`&êîäŸÕY¦‰ÌÿQªSÙê÷éö¶^"ÒeÒx×U¢Vê7=åu†á’/–9¤A‰°g7y¼èÕ-!Y—f±À”|Û\0™ˆdâö·©ÆM1»A]ü{±Îó%Om›(˜êD>¸Ìê_*(8yĞ)$ ;	%ö:Ÿ\'JTl˜	.¾»~,Ê\'Üİù¥œÑ?Ä$Ø¼‹±6)z…b\\>í£´À”ñÎ!ĞY“•a˜Lib4Ú„]^?îñC†#{f˜Ic—Öó¥l$èæ#ŠC+5ürjR}Ñ;—"öÓI¨Œ›Ğ?æNH(7c\\uD´/`L9Mõ-´™8mİ,\r<K©}›7–ÿu7sgÍqµ›K^ÚÑW¼(ú¦˜F&Ï‡iJI-8ŒPè–G&\n»Àå-×»ñ©âà×¥ÓÁº3r	w|MO[‚;Têã»ËùÛÊûûÁ\ré 5ö¶ÄØIïµÜåC‹Ú\nù„ÁlYo"Ò$,ãÒwñ,ãàZÃºft®Te‘,¹Eòâ,A»—qüÑ•»Y…Ë\r”‡¤¾fKc&=Ïaaùqrs·N#VŒ¢YCH‡/¢ïn¿ô[DH™cƒS)Ò}CV¸êN1G2ZåÇ³ÒBÛ;kÖQ±Ö©‘ŒÊÈ~ërzà]™ÕK>·•‰ÓPT€#‚YŸ`\\¤ J\rÛ{ KŸÀaà\r¥COO:¸µÑ[ù(tŒàÏçiØæ’ZÏï—-1¨ª‹SP-‰Õ’/\n2¯ã{VnµØÕ2í EqŞ§->ªšz¨4cv¯œ2“HeRFğãíŒë?,`Î`âÌT²Ÿà‚–LÊó_€1Œ.l¶AIß›\rO>5/*Qù½åy$V²ºH”.¼’öÉÿ-âğQÇ§qıän×\nü¼Vˆ!\nĞUó’E¼_í€¢f€t¡A7Q¿ôëá¼tå@Cï4Ü\nî‘ÛŒ{(Ör½ï§3¹¢²ÃHoÎN¸–ÙÄ\\’¼ğ&¨IŸêY0u wÙ’vÑM ;ı4z\0ŞJgK–ˆ…›Ämï~æ=©›†ÑÌ½©½3è‹ÏüKƒÆÿTk•<±¬ä™¹@b;1+p}J	ç1M)œİyª„š@‘T¹î"‰Ì&=Gªœ*-ÃQ»ñ{ÊïdóšŸ¿ß¾Ã3F\\ò‰É.Fia*OP:çà\nßsj:–CÖşáƒPS0¼P¡ßl~DŒÿ¹İø•Òœö\'\'K¸À-êA=™F	Ì~WRõVïs€#ÜV~rÁy!!–Ó:¥ê¸ÔY;hwcF™!—ÊIßfìî‰	¤ÎÚ,´\rçJ¿—uõƒ……9:ã°ğò¨˜75EtyÂeZÌü´šRÚ=Äá§Ù§¡Ùš:â$›4ˆt†Ê5SÃ¾¥° „\0q­½\\´–øh3Q¨Û\r3²ÿˆ"Óh4ÓY²}n»‘ƒ%ààHÈôD´ÉJA¥é‡q÷¡Ón_ÎI\']	 È÷Ü˜×ü§³„H!ÒÓM1=ü»\'5QC{òØ ÷åÜéfR"EW¿]øÏ^-&CL˜6„ø0Ğ¯[Ğ›œá˜ÿP{6mßşFD`êó÷ îÂj«qÆÃ)FÂoé5–yÎçé55.@XD±ò‹]\0'.encode('l1')))
